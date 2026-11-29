@@ -6,25 +6,28 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Ayush001verma/zomato-order-service/internal/model"
 	"github.com/Ayush001verma/zomato-order-service/internal/repository"
 	"github.com/Ayush001verma/zomato-order-service/internal/service"
+	"github.com/redis/go-redis/v9"
 )
 
 // OrderHandler is the HTTP layer for orders.
 type OrderHandler struct {
 	svc *service.OrderService
+	rdb *redis.Client
 }
 
-// NewOrderHandler builds a handler that calls the given service.
-func NewOrderHandler(svc *service.OrderService) *OrderHandler {
-	return &OrderHandler{svc: svc}
+// NewOrderHandler builds a handler that calls the given service and Redis client.
+func NewOrderHandler(svc *service.OrderService, rdb *redis.Client) *OrderHandler {
+	return &OrderHandler{svc: svc, rdb: rdb}
 }
 
 // RegisterRoutes attaches this handler's routes to the mux.
 func (h *OrderHandler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /orders", h.CreateOrder)
+	mux.HandleFunc("POST /orders", RateLimit(h.rdb, 10, time.Minute, h.CreateOrder))
 	mux.HandleFunc("GET /orders/{id}", h.GetOrder)
 	mux.HandleFunc("PATCH /orders/{id}/status", h.UpdateOrderStatus)
 }

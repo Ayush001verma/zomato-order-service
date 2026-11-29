@@ -2,12 +2,15 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Ayush001verma/zomato-order-service/internal/model"
 )
@@ -17,12 +20,13 @@ var ErrNotFound = errors.New("order not found")
 
 // OrderRepository handles all database access for orders.
 type OrderRepository struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	cache *redis.Client // Optional: a nil cache makes reads go directly to Postgres.
 }
 
-// NewOrderRepository builds a repository that uses the given connection pool.
-func NewOrderRepository(pool *pgxpool.Pool) *OrderRepository {
-	return &OrderRepository{pool: pool}
+// NewOrderRepository builds a repository with its database and optional cache clients.
+func NewOrderRepository(pool *pgxpool.Pool, cache *redis.Client) *OrderRepository {
+	return &OrderRepository{pool: pool, cache: cache}
 }
 
 // Create saves an order and all its items in one transaction.
@@ -58,6 +62,7 @@ func (r *OrderRepository) Create(ctx context.Context, o *model.Order) error {
 				return fmt.Errorf("load existing order: %w", getErr)
 			}
 			*o = *existing
+			o.Replayed = true
 			return nil
 		}
 		return fmt.Errorf("insert order: %w", err)
@@ -84,7 +89,7 @@ func (r *OrderRepository) Create(ctx context.Context, o *model.Order) error {
 }
 
 // GetByID loads one order together with its items.
-func (r *OrderRepository) GetByID(ctx context.Context, id string) (*model.Order, error) {
+func (r *OrderRepository) getFromDB(ctx context.Context, id string) (*model.Order, error) {
 	var o model.Order
 	var status string
 
@@ -167,6 +172,11 @@ func (r *OrderRepository) UpdateStatus(
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
+
+	// The cached copy is now stale, so remove it (best effort).
+	if r.cache != nil {
+		r.cache.Del(ctx, orderCacheKey(id))
+	}
 	return nil
 }
 
@@ -183,4 +193,38 @@ func (r *OrderRepository) GetByIdempotencyKey(ctx context.Context, key string) (
 		return nil, fmt.Errorf("select by idempotency key: %w", err)
 	}
 	return r.GetByID(ctx, id)
+}
+
+// Keep cached orders for one minute so a missed invalidation cannot leave data stale forever.
+const orderCacheTTL = 60 * time.Second
+
+// Prefix order IDs so their Redis keys are easy to identify and don't overlap other data.
+func orderCacheKey(id string) string { return "order:" + id }
+
+// GetByID reads from Redis first, then falls back to Postgres (cache-aside).
+func (r *OrderRepository) GetByID(ctx context.Context, id string) (*model.Order, error) {
+	if r.cache != nil {
+		data, err := r.cache.Get(ctx, orderCacheKey(id)).Bytes()
+		if err == nil {
+			var o model.Order
+			if json.Unmarshal(data, &o) == nil {
+				return &o, nil // Cache hit: return immediately without querying Postgres.
+			}
+		}
+		// A miss, Redis error, or invalid JSON is treated as a cache miss; Postgres is authoritative.
+	}
+
+	// Load from Postgres on a cache miss (or when caching is disabled).
+	o, err := r.getFromDB(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	if r.cache != nil {
+		if data, err := json.Marshal(o); err == nil {
+			// Populate the cache for the next request; Redis write failures don't fail this read.
+			r.cache.Set(ctx, orderCacheKey(id), data, orderCacheTTL) // best effort
+		}
+	}
+	return o, nil
 }
