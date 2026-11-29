@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/Ayush001verma/zomato-order-service/internal/handler"
+	"github.com/Ayush001verma/zomato-order-service/internal/messaging"
 	"github.com/Ayush001verma/zomato-order-service/internal/repository"
 	"github.com/Ayush001verma/zomato-order-service/internal/service"
 )
@@ -71,9 +72,13 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Wire the layers together: pool -> repository -> service -> handler.
-	orderRepo := repository.NewOrderRepository(pool)
-	orderSvc := service.NewOrderService(orderRepo)
-	orderHandler := handler.NewOrderHandler(orderSvc)
+	orderRepo := repository.NewOrderRepository(pool, rdb) // The repository uses Redis for optional order caching.
+	kafkaBrokers := getEnv("KAFKA_BROKERS", "localhost:9092")
+	producer := messaging.NewProducer(kafkaBrokers)
+	defer producer.Close()
+
+	orderSvc := service.NewOrderService(orderRepo, producer)
+	orderHandler := handler.NewOrderHandler(orderSvc, rdb)
 	orderHandler.RegisterRoutes(mux)
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {

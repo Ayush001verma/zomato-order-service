@@ -32,6 +32,7 @@ type Order struct {
 	Status           OrderStatus `json:"status"`
 	TotalAmountPaise int64       `json:"total_amount_paise"`
 	IdempotencyKey   string      `json:"-"`
+	Replayed         bool        `json:"-"` // true when an existing order was returned for a repeated idempotency key
 	Items            []OrderItem `json:"items"`
 	CreatedAt        time.Time   `json:"created_at"`
 	UpdatedAt        time.Time   `json:"updated_at"`
