@@ -35,7 +35,7 @@ import (
 	"time"
 
 	"github.com/Ayush001verma/zomato-order-service/internal/handler"
-	"github.com/Ayush001verma/zomato-order-service/internal/messaging"
+	"github.com/Ayush001verma/zomato-order-service/internal/outbox"
 	"github.com/Ayush001verma/zomato-order-service/internal/repository"
 	"github.com/Ayush001verma/zomato-order-service/internal/service"
 )
@@ -74,10 +74,13 @@ func main() {
 	// Wire the layers together: pool -> repository -> service -> handler.
 	orderRepo := repository.NewOrderRepository(pool, rdb) // The repository uses Redis for optional order caching.
 	kafkaBrokers := getEnv("KAFKA_BROKERS", "localhost:9092")
-	producer := messaging.NewProducer(kafkaBrokers)
-	defer producer.Close()
 
-	orderSvc := service.NewOrderService(orderRepo, producer)
+	// Outbox relay: publishes pending outbox rows to Kafka in the background.
+	relay := outbox.NewRelay(pool, kafkaBrokers)
+	defer relay.Close()
+	go relay.Run(ctx)
+
+	orderSvc := service.NewOrderService(orderRepo)
 	orderHandler := handler.NewOrderHandler(orderSvc, rdb)
 	orderHandler.RegisterRoutes(mux)
 

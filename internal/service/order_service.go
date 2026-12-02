@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/google/uuid"
 
-	"github.com/Ayush001verma/zomato-order-service/internal/messaging"
 	"github.com/Ayush001verma/zomato-order-service/internal/model"
 	"github.com/Ayush001verma/zomato-order-service/internal/repository"
 )
@@ -25,13 +23,12 @@ const (
 
 // OrderService holds the business rules for orders.
 type OrderService struct {
-	repo     *repository.OrderRepository
-	producer *messaging.Producer // may be nil: events are optional for now
+	repo *repository.OrderRepository
 }
 
-// NewOrderService builds a service that saves orders and optionally publishes events.
-func NewOrderService(repo *repository.OrderRepository, producer *messaging.Producer) *OrderService {
-	return &OrderService{repo: repo, producer: producer}
+// NewOrderService builds an order service with its repository.
+func NewOrderService(repo *repository.OrderRepository) *OrderService {
+	return &OrderService{repo: repo}
 }
 
 // CreateOrder validates the request, computes the total, and saves the order.
@@ -63,12 +60,6 @@ func (s *OrderService) CreateOrder(ctx context.Context, req model.CreateOrderReq
 		return nil, fmt.Errorf("create order: %w", err)
 	}
 
-	// Announce only brand-new orders, not replays of an idempotency key.
-	if s.producer != nil && !order.Replayed {
-		if err := s.producer.PublishOrderPlaced(ctx, order); err != nil {
-			log.Printf("WARNING: order %s saved but event not published: %v", order.ID, err)
-		}
-	}
 	return order, nil
 }
 

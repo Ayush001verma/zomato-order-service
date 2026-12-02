@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/Ayush001verma/zomato-order-service/internal/messaging"
 	"github.com/Ayush001verma/zomato-order-service/internal/model"
 )
 
@@ -80,6 +81,25 @@ func (r *OrderRepository) Create(ctx context.Context, o *model.Order) error {
 		if err != nil {
 			return fmt.Errorf("insert order item: %w", err)
 		}
+	}
+
+	// Outbox: record the event in the SAME transaction as the order.
+	body, err := json.Marshal(messaging.OrderPlacedEvent{
+		OrderID:          o.ID,
+		CustomerID:       o.CustomerID,
+		RestaurantID:     o.RestaurantID,
+		TotalAmountPaise: o.TotalAmountPaise,
+		PlacedAt:         o.CreatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal order.placed event: %w", err)
+	}
+	_, err = tx.Exec(ctx,
+		`INSERT INTO outbox (topic, event_key, payload)
+		 VALUES ($1, $2, $3)`,
+		messaging.TopicOrderPlaced, o.ID, string(body))
+	if err != nil {
+		return fmt.Errorf("insert outbox row: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -227,4 +247,72 @@ func (r *OrderRepository) GetByID(ctx context.Context, id string) (*model.Order,
 		}
 	}
 	return o, nil
+}
+
+// CancelResult says what CancelIfPlaced did.
+type CancelResult int
+
+const (
+	CancelDone      CancelResult = iota // PLACED -> CANCELLED, event queued
+	CancelDuplicate                     // already CANCELLED, nothing to do
+	CancelRefused                       // any other status: needs a human
+)
+
+// CancelIfPlaced cancels a PLACED order and queues an order.cancelled outbox row
+// in the SAME transaction. It returns ErrNotFound for an unknown order.
+func (r *OrderRepository) CancelIfPlaced(ctx context.Context, id, reason string) (CancelResult, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var current string
+	err = tx.QueryRow(ctx,
+		`SELECT status FROM orders WHERE id = $1::uuid FOR UPDATE`, id,
+	).Scan(&current)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("lock order: %w", err)
+	}
+
+	switch model.OrderStatus(current) {
+	case model.StatusCancelled:
+		return CancelDuplicate, nil
+	case model.StatusPlaced:
+		// continue below
+	default:
+		return CancelRefused, nil
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE orders SET status = $1, updated_at = now() WHERE id = $2::uuid`,
+		string(model.StatusCancelled), id); err != nil {
+		return 0, fmt.Errorf("update status: %w", err)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"order_id":     id,
+		"reason":       reason,
+		"cancelled_at": time.Now().UTC(),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("marshal order.cancelled: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO outbox (topic, event_key, payload) VALUES ($1, $2, $3)`,
+		"order.cancelled", id, string(body)); err != nil {
+		return 0, fmt.Errorf("insert outbox row: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit transaction: %w", err)
+	}
+
+	if r.cache != nil {
+		r.cache.Del(ctx, orderCacheKey(id)) // cached copy is stale now
+	}
+	return CancelDone, nil
 }
