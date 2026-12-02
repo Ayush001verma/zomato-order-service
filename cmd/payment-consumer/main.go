@@ -3,16 +3,94 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/segmentio/kafka-go"
 
 	"github.com/Ayush001verma/zomato-order-service/internal/messaging"
 )
+
+type outcome int
+
+const (
+	outcomeNew outcome = iota
+	outcomeDeclined
+	outcomeDuplicate
+)
+
+// declineCustomer is a simulated rule: this customer's card is always declined.
+const declineCustomer = "cust-decline"
+
+// recordPayment saves the payment row and its outbox event in ONE transaction.
+func recordPayment(ctx context.Context, pool *pgxpool.Pool, event messaging.OrderPlacedEvent) (outcome, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx) // does nothing after a successful Commit
+
+	declined := event.CustomerID == declineCustomer
+	status := "SUCCESS"
+	if declined {
+		status = "FAILED"
+	}
+
+	tag, err := tx.Exec(ctx,
+		`INSERT INTO payments (order_id, amount_paise, status)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT (order_id) DO NOTHING`,
+		event.OrderID, event.TotalAmountPaise, status)
+	if err != nil {
+		return 0, fmt.Errorf("insert payment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return outcomeDuplicate, nil // its outbox row was committed with it
+	}
+
+	var topic string
+	var body []byte
+	if declined {
+		topic = messaging.TopicPaymentFailed
+		body, err = json.Marshal(messaging.PaymentFailedEvent{
+			OrderID:     event.OrderID,
+			AmountPaise: event.TotalAmountPaise,
+			Reason:      "card declined (simulated)",
+			FailedAt:    time.Now().UTC(),
+		})
+	} else {
+		topic = messaging.TopicPaymentCompleted
+		body, err = json.Marshal(messaging.PaymentCompletedEvent{
+			OrderID:      event.OrderID,
+			RestaurantID: event.RestaurantID,
+			AmountPaise:  event.TotalAmountPaise,
+			Status:       "SUCCESS",
+			CompletedAt:  time.Now().UTC(),
+		})
+	}
+	if err != nil {
+		return 0, fmt.Errorf("marshal event: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO outbox (topic, event_key, payload) VALUES ($1, $2, $3)`,
+		topic, event.OrderID, string(body)); err != nil {
+		return 0, fmt.Errorf("insert outbox: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit: %w", err)
+	}
+	if declined {
+		return outcomeDeclined, nil
+	}
+	return outcomeNew, nil
+}
 
 func main() {
 	brokers := os.Getenv("KAFKA_BROKERS")
@@ -45,9 +123,6 @@ func main() {
 	})
 	defer reader.Close()
 
-	producer := messaging.NewPaymentProducer(brokers)
-	defer producer.Close()
-
 	log.Printf("payment-consumer started (crashBeforeCommit=%v)", crashBeforeCommit)
 
 	for {
@@ -64,29 +139,21 @@ func main() {
 			continue
 		}
 
-		// The UNIQUE constraint on order_id decides who handles this order.
-		tag, err := pool.Exec(ctx,
-			`INSERT INTO payments (order_id, amount_paise)
-			 VALUES ($1, $2)
-			 ON CONFLICT (order_id) DO NOTHING`,
-			event.OrderID, event.TotalAmountPaise)
+		res, err := recordPayment(ctx, pool, event)
 		if err != nil {
-			// Do not commit: the event stays unread and will be retried.
+			// Do not commit: nothing was saved, so a retry can do it all again.
 			log.Printf("db error for order %s, will retry after restart: %v", event.OrderID, err)
 			return
 		}
 
-		if tag.RowsAffected() == 1 {
-			log.Printf("PAYMENT: charged Rs %.2f for order %s (partition=%d offset=%d)",
+		switch res {
+		case outcomeNew:
+			log.Printf("PAYMENT: charged Rs %.2f for order %s, payment.completed queued in outbox (partition=%d offset=%d)",
 				float64(event.TotalAmountPaise)/100, event.OrderID, msg.Partition, msg.Offset)
-
-			// Simple version: publish after the insert. If this fails we only warn.
-			if err := producer.PublishPaymentCompleted(ctx, event.OrderID, event.RestaurantID, event.TotalAmountPaise); err != nil {
-				log.Printf("WARNING: payment for order %s saved but payment.completed not published: %v", event.OrderID, err)
-			} else {
-				log.Printf("published payment.completed for order %s", event.OrderID)
-			}
-		} else {
+		case outcomeDeclined:
+			log.Printf("DECLINED: order %s, payment.failed queued in outbox (partition=%d offset=%d)",
+				event.OrderID, msg.Partition, msg.Offset)
+		case outcomeDuplicate:
 			log.Printf("DUPLICATE: order %s already handled, skipping (partition=%d offset=%d)",
 				event.OrderID, msg.Partition, msg.Offset)
 		}
