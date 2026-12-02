@@ -44,7 +44,6 @@ func (s *OrderService) CreateOrder(ctx context.Context, req model.CreateOrderReq
 		IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
 	}
 
-	var total int64
 	for _, it := range req.Items {
 		order.Items = append(order.Items, model.OrderItem{
 			ItemID:         strings.TrimSpace(it.ItemID),
@@ -52,9 +51,8 @@ func (s *OrderService) CreateOrder(ctx context.Context, req model.CreateOrderReq
 			Quantity:       it.Quantity,
 			UnitPricePaise: it.UnitPricePaise,
 		})
-		total += int64(it.Quantity) * it.UnitPricePaise
 	}
-	order.TotalAmountPaise = total // server calculates, never the client
+	order.TotalAmountPaise = calculateTotal(req.Items) // server calculates, never the client
 
 	if err := s.repo.Create(ctx, order); err != nil {
 		return nil, fmt.Errorf("create order: %w", err)
@@ -76,6 +74,15 @@ func (s *OrderService) GetOrder(ctx context.Context, id string) (*model.Order, e
 		return nil, fmt.Errorf("get order: %w", err)
 	}
 	return order, nil
+}
+
+// calculateTotal returns the order total in paise, computed from the items.
+func calculateTotal(items []model.CreateOrderItem) int64 {
+	var total int64
+	for _, it := range items {
+		total += int64(it.Quantity) * it.UnitPricePaise
+	}
+	return total
 }
 
 func validateCreateRequest(req model.CreateOrderRequest) error {

@@ -68,3 +68,33 @@ func TestValidateCreateRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestCalculateTotal(t *testing.T) {
+	tests := []struct {
+		name  string
+		items []model.CreateOrderItem
+		want  int64
+	}{
+		{"no items", nil, 0},
+		{"one item", []model.CreateOrderItem{{Quantity: 2, UnitPricePaise: 25000}}, 50000},
+		{"two items", []model.CreateOrderItem{
+			{Quantity: 2, UnitPricePaise: 25000},
+			{Quantity: 3, UnitPricePaise: 6000},
+		}, 68000},
+		{"free item adds nothing", []model.CreateOrderItem{
+			{Quantity: 5, UnitPricePaise: 0},
+			{Quantity: 1, UnitPricePaise: 100},
+		}, 100},
+		{"large values do not overflow int32", []model.CreateOrderItem{
+			{Quantity: 1000, UnitPricePaise: 5_000_000},
+		}, 5_000_000_000},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := calculateTotal(tc.items); got != tc.want {
+				t.Errorf("calculateTotal() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
