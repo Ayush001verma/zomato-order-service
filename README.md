@@ -1,3 +1,5 @@
+![CI](https://github.com/Ayush001verma/zomato-order-service/actions/workflows/ci.yml/badge.svg)
+
 # Zomato Order Service
 
 A Go HTTP service for creating and managing food orders. It stores orders in PostgreSQL, uses Redis for order-read caching and request rate limiting, and publishes order and payment events through Kafka.
