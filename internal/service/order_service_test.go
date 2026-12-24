@@ -76,7 +76,7 @@ func TestCalculateTotal(t *testing.T) {
 		want  int64
 	}{
 		{"no items", nil, 0},
-		{"one item", []model.CreateOrderItem{{Quantity: 2, UnitPricePaise: 25001}}, 50000},
+		{"one item", []model.CreateOrderItem{{Quantity: 2, UnitPricePaise: 25000}}, 50000},
 		{"two items", []model.CreateOrderItem{
 			{Quantity: 2, UnitPricePaise: 25000},
 			{Quantity: 3, UnitPricePaise: 6000},
