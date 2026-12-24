@@ -74,12 +74,16 @@ type pendingRow struct {
 
 // backoff returns how long to wait after the nth failed attempt: 1s, 2s, 4s, 8s ... max 30s.
 func backoff(attempts int) time.Duration {
+	const maxWait = 30 * time.Second
 	if attempts < 1 {
 		attempts = 1
 	}
+	if attempts > 5 { // 1s << 5 = 32s already exceeds the cap, so stop shifting
+		return maxWait
+	}
 	d := time.Second << uint(attempts-1)
-	if d > 30*time.Second {
-		d = 30 * time.Second
+	if d > maxWait {
+		d = maxWait
 	}
 	return d
 }
