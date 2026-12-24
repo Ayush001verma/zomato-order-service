@@ -30,6 +30,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -48,6 +49,8 @@ func getEnv(key, fallback string) string {
 }
 
 func main() {
+	// JSON logs also include existing log.Printf calls.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx := context.Background()
 
 	databaseURL := getEnv("DATABASE_URL",
@@ -102,7 +105,7 @@ func main() {
 	addr := ":8080"
 	log.Printf("order-service listening on %s", addr)
 
-	if err := http.ListenAndServe(addr, handler.CORS(getEnv("CORS_ORIGIN", "*"), mux)); err != nil {
+	if err := http.ListenAndServe(addr, handler.RequestLog(handler.CORS(getEnv("CORS_ORIGIN", "*"), mux))); err != nil {
 		log.Fatal(err)
 	}
 }
