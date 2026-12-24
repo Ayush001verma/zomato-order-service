@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Restaurant Dashboard</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 12px; color: #222; }
+  h1 { color: #1b5e20; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 10px 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { background: #1b5e20; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button.danger { background: #b71c1c; }
+  input { padding: 4px; flex: 1; min-width: 260px; }
+  .msg { padding: 8px; border-radius: 6px; margin: 8px 0; }
+  .ok { background: #e6f4ea; } .err { background: #fdecea; }
+  .status { font-weight: bold; font-size: 1.2em; }
+</style>
+</head>
+<body>
+<h1>Restaurant Dashboard</h1>
+
+<div class="card">
+  <div class="row">
+    <input id="orderId" placeholder="Paste an order id here" aria-label="Order id">
+    <button id="load">Load order</button>
+  </div>
+</div>
+
+<div id="order" class="card" style="display:none"></div>
+<div id="message" aria-live="polite"></div>
+
+<script>
+const API = "http://localhost:8080";
+// The buttons mirror the server's state machine.
+const NEXT = {
+  PLACED: ["CONFIRMED", "CANCELLED"],
+  CONFIRMED: ["PREPARING", "CANCELLED"],
+  PREPARING: ["PICKED_UP", "CANCELLED"],
+  PICKED_UP: ["DELIVERED"],
+  DELIVERED: [],
+  CANCELLED: []
+};
+const el = id => document.getElementById(id);
+
+function show(text, ok) {
+  el("message").innerHTML = '<div class="msg ' + (ok ? "ok" : "err") + '"></div>';
+  el("message").firstChild.textContent = text;
+}
+
+function render(o) {
+  const box = el("order");
+  box.style.display = "block";
+  box.innerHTML = "";
+  const id = document.createElement("div");
+  id.textContent = "Order " + o.id;
+  const st = document.createElement("div");
+  st.className = "status";
+  st.textContent = o.status;
+  const items = document.createElement("div");
+  items.textContent = o.items.map(i => i.quantity + " x " + i.name).join(", ");
+  const actions = document.createElement("div");
+  actions.className = "row";
+  for (const next of NEXT[o.status] || []) {
+    const b = document.createElement("button");
+    b.textContent = "Move to " + next;
+    if (next === "CANCELLED") b.className = "danger";
+    b.onclick = () => move(o.id, next);
+    actions.append(b);
+  }
+  if (!(NEXT[o.status] || []).length) actions.textContent = "Final status: no further changes.";
+  box.append(id, st, items, actions);
+}
+
+async function loadOrder() {
+  const id = el("orderId").value.trim();
+  if (!id) return;
+  try {
+    const r = await fetch(API + "/orders/" + encodeURIComponent(id));
+    const body = await r.json();
+    if (!r.ok) { show(body.error || "Could not load order", false); return; }
+    el("message").innerHTML = "";
+    render(body);
+  } catch (e) {
+    show("Network error: " + e.message, false);
+  }
+}
+
+async function move(id, status) {
+  try {
+    const r = await fetch(API + "/orders/" + encodeURIComponent(id) + "/status", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: status })
+    });
+    const body = await r.json();
+    if (!r.ok) { show((r.status === 409 ? "Refused by the server: " : "") + (body.error || "Failed"), false); return; }
+    show("Order is now " + body.status, true);
+    render(body);
+  } catch (e) {
+    show("Network error: " + e.message, false);
+  }
+}
+
+el("load").onclick = loadOrder;
+</script>
+</body>
+</html>

@@ -15,7 +15,9 @@
   .msg { padding: 8px; border-radius: 6px; margin: 8px 0; }
   .ok { background: #e6f4ea; } .err { background: #fdecea; }
   .status { font-weight: bold; }
+  .tracker { background: #fff8e1; }
   input { padding: 4px; }
+  small { color: #666; }
 </style>
 </head>
 <body>
@@ -25,6 +27,8 @@
   <label>Customer id: <input id="customer" value="cust-101"></label>
 </div>
 
+<div id="tracker" class="card tracker" style="display:none" aria-live="polite"></div>
+
 <h2>Menu</h2>
 <div id="menu">Loading...</div>
 
@@ -33,7 +37,7 @@
 <button id="place" disabled>Place order</button>
 <div id="message" aria-live="polite"></div>
 
-<h2>My orders</h2>
+<h2>My orders <small>(refreshes every 3 seconds)</small></h2>
 <button id="refresh">Refresh</button>
 <div id="orders"></div>
 
@@ -43,6 +47,7 @@ const RESTAURANT = "rest-501";
 let menu = [];
 const cart = {};
 let attemptKey = null;
+let trackedId = null;
 
 const rupees = p => "Rs " + (p / 100).toFixed(2);
 const el = id => document.getElementById(id);
@@ -121,9 +126,11 @@ el("place").onclick = async () => {
       show(r.status === 429 ? "Too many orders, wait a minute." : (body.error || "Order failed"), false);
     } else {
       show("Order placed! Server total: " + rupees(body.total_amount_paise) + " (id " + body.id + ")", true);
+      trackedId = body.id;
       for (const k in cart) delete cart[k];
       attemptKey = null;
       renderCart();
+      pollTracker();
       loadOrders();
     }
   } catch (e) {
@@ -132,6 +139,35 @@ el("place").onclick = async () => {
     if (Object.keys(cart).length) el("place").disabled = false;
   }
 };
+
+// Show the latest order's status and ID for the restaurant dashboard.
+async function pollTracker() {
+  if (!trackedId) return;
+  const idToTrack = trackedId;
+  try {
+    const r = await fetch(API + "/orders/" + encodeURIComponent(idToTrack));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const o = await r.json();
+    if (idToTrack !== trackedId) return;
+    const box = el("tracker");
+    box.style.display = "block";
+    box.innerHTML = "";
+    const title = document.createElement("div");
+    title.textContent = "Tracking your latest order";
+    const id = document.createElement("div");
+    const code = document.createElement("code");
+    code.textContent = o.id;
+    id.append("Order id: ", code);
+    const st = document.createElement("div");
+    st.className = "status";
+    st.textContent = "Status: " + o.status;
+    box.append(title, id, st);
+  } catch (e) {
+    if (idToTrack !== trackedId) return;
+    el("tracker").style.display = "block";
+    el("tracker").textContent = "Could not refresh the order: " + e.message;
+  }
+}
 
 async function loadOrders() {
   const customer = el("customer").value.trim();
@@ -167,6 +203,8 @@ el("customer").onchange = () => { attemptKey = null; loadOrders(); };
 el("refresh").onclick = loadOrders;
 loadMenu();
 loadOrders();
+setInterval(pollTracker, 3000);
+setInterval(loadOrders, 3000);
 </script>
 </body>
 </html>
