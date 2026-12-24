@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Ayush001verma/zomato-order-service/internal/menu"
 	"github.com/Ayush001verma/zomato-order-service/internal/model"
 	"github.com/Ayush001verma/zomato-order-service/internal/repository"
 )
@@ -31,9 +32,15 @@ func NewOrderService(repo *repository.OrderRepository) *OrderService {
 	return &OrderService{repo: repo}
 }
 
-// CreateOrder validates the request, computes the total, and saves the order.
+// CreateOrder validates the request, takes prices from the menu, and saves the order.
 func (s *OrderService) CreateOrder(ctx context.Context, req model.CreateOrderRequest) (*model.Order, error) {
 	if err := validateCreateRequest(req); err != nil {
+		return nil, err
+	}
+
+	// Never trust the client for names or prices: take them from the menu.
+	items, err := applyMenuPrices(strings.TrimSpace(req.RestaurantID), req.Items)
+	if err != nil {
 		return nil, err
 	}
 
@@ -44,23 +51,30 @@ func (s *OrderService) CreateOrder(ctx context.Context, req model.CreateOrderReq
 		IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
 	}
 
-	var total int64
-	for _, it := range req.Items {
+	for _, it := range items {
 		order.Items = append(order.Items, model.OrderItem{
-			ItemID:         strings.TrimSpace(it.ItemID),
-			Name:           strings.TrimSpace(it.Name),
+			ItemID:         it.ItemID,
+			Name:           it.Name,
 			Quantity:       it.Quantity,
 			UnitPricePaise: it.UnitPricePaise,
 		})
-		total += int64(it.Quantity) * it.UnitPricePaise
 	}
-	order.TotalAmountPaise = total // server calculates, never the client
+	order.TotalAmountPaise = calculateTotal(items) // server calculates, never the client
 
 	if err := s.repo.Create(ctx, order); err != nil {
 		return nil, fmt.Errorf("create order: %w", err)
 	}
 
 	return order, nil
+}
+
+// ListOrders returns a customer's recent orders.
+func (s *OrderService) ListOrders(ctx context.Context, customerID string) ([]model.Order, error) {
+	customerID = strings.TrimSpace(customerID)
+	if customerID == "" {
+		return nil, fmt.Errorf("%w: customer_id is required", ErrValidation)
+	}
+	return s.repo.ListByCustomer(ctx, customerID, 50)
 }
 
 // GetOrder returns one order by id, or repository.ErrNotFound.
@@ -76,6 +90,37 @@ func (s *OrderService) GetOrder(ctx context.Context, id string) (*model.Order, e
 		return nil, fmt.Errorf("get order: %w", err)
 	}
 	return order, nil
+}
+
+// calculateTotal returns the order total in paise, computed from the items.
+func calculateTotal(items []model.CreateOrderItem) int64 {
+	var total int64
+	for _, it := range items {
+		total += int64(it.Quantity) * it.UnitPricePaise
+	}
+	return total
+}
+
+// applyMenuPrices replaces each item's name and price with the menu's values.
+// The client is never trusted for prices.
+func applyMenuPrices(restaurantID string, items []model.CreateOrderItem) ([]model.CreateOrderItem, error) {
+	if _, ok := menu.Get(restaurantID); !ok {
+		return nil, fmt.Errorf("%w: unknown restaurant %q", ErrValidation, restaurantID)
+	}
+	priced := make([]model.CreateOrderItem, len(items))
+	for i, it := range items {
+		m, ok := menu.Lookup(restaurantID, strings.TrimSpace(it.ItemID))
+		if !ok {
+			return nil, fmt.Errorf("%w: items[%d].item_id %q is not on the menu", ErrValidation, i, it.ItemID)
+		}
+		priced[i] = model.CreateOrderItem{
+			ItemID:         m.ItemID,
+			Name:           m.Name,
+			Quantity:       it.Quantity,
+			UnitPricePaise: m.UnitPricePaise,
+		}
+	}
+	return priced, nil
 }
 
 func validateCreateRequest(req model.CreateOrderRequest) error {

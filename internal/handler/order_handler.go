@@ -28,6 +28,8 @@ func NewOrderHandler(svc *service.OrderService, rdb *redis.Client) *OrderHandler
 // RegisterRoutes attaches this handler's routes to the mux.
 func (h *OrderHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /orders", RateLimit(h.rdb, 10, time.Minute, h.CreateOrder))
+	mux.HandleFunc("GET /orders", h.ListOrders)
+	mux.HandleFunc("GET /menu/{restaurant_id}", h.GetMenu)
 	mux.HandleFunc("GET /orders/{id}", h.GetOrder)
 	mux.HandleFunc("PATCH /orders/{id}/status", h.UpdateOrderStatus)
 }
@@ -79,6 +81,21 @@ func (h *OrderHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, order)
+}
+
+// ListOrders handles GET /orders?customer_id=... .
+func (h *OrderHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
+	orders, err := h.svc.ListOrders(r.Context(), r.URL.Query().Get("customer_id"))
+	if err != nil {
+		if errors.Is(err, service.ErrValidation) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("list orders failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, orders)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

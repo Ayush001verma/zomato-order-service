@@ -14,6 +14,9 @@ import (
 // TopicOrderPlaced is the topic that announces a newly placed order.
 const TopicOrderPlaced = "order.placed"
 
+// TopicOrderStatusChanged announces a transition to a new order status.
+const TopicOrderStatusChanged = "order.status_changed"
+
 // OrderPlacedEvent is the message body other services will read.
 type OrderPlacedEvent struct {
 	OrderID          string    `json:"order_id"`
@@ -21,6 +24,14 @@ type OrderPlacedEvent struct {
 	RestaurantID     string    `json:"restaurant_id"`
 	TotalAmountPaise int64     `json:"total_amount_paise"`
 	PlacedAt         time.Time `json:"placed_at"`
+}
+
+// OrderStatusChangedEvent describes a transition between order statuses.
+type OrderStatusChangedEvent struct {
+	OrderID        string    `json:"order_id"`
+	PreviousStatus string    `json:"previous_status"`
+	Status         string    `json:"status"`
+	ChangedAt      time.Time `json:"changed_at"`
 }
 
 // Producer writes events to Kafka.

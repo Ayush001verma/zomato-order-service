@@ -102,7 +102,7 @@ func main() {
 	addr := ":8080"
 	log.Printf("order-service listening on %s", addr)
 
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(addr, handler.CORS(getEnv("CORS_ORIGIN", "*"), mux)); err != nil {
 		log.Fatal(err)
 	}
 }

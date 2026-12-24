@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zomato Order Demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 12px; color: #222; }
+  h1 { color: #cb202d; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 10px 0; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  button { background: #cb202d; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:disabled { background: #aaa; cursor: not-allowed; }
+  .qty { width: 56px; }
+  .msg { padding: 8px; border-radius: 6px; margin: 8px 0; }
+  .ok { background: #e6f4ea; } .err { background: #fdecea; }
+  .status { font-weight: bold; }
+  .tracker { background: #fff8e1; }
+  input { padding: 4px; }
+  small { color: #666; }
+</style>
+</head>
+<body>
+<h1>Punjabi Dhaba</h1>
+
+<div class="card">
+  <label>Customer id: <input id="customer" value="cust-101"></label>
+</div>
+
+<div id="tracker" class="card tracker" style="display:none" aria-live="polite"></div>
+
+<h2>Menu</h2>
+<div id="menu">Loading...</div>
+
+<h2>Your cart</h2>
+<div id="cart" class="card">Empty</div>
+<button id="place" disabled>Place order</button>
+<div id="message" aria-live="polite"></div>
+
+<h2>My orders <small>(refreshes every 3 seconds)</small></h2>
+<button id="refresh">Refresh</button>
+<div id="orders"></div>
+
+<script>
+const API = "http://localhost:8080";
+const RESTAURANT = "rest-501";
+let menu = [];
+const cart = {};
+let attemptKey = null;
+let trackedId = null;
+
+const rupees = p => "Rs " + (p / 100).toFixed(2);
+const el = id => document.getElementById(id);
+
+function show(text, ok) {
+  el("message").innerHTML = '<div class="msg ' + (ok ? "ok" : "err") + '"></div>';
+  el("message").firstChild.textContent = text;
+}
+
+async function loadMenu() {
+  try {
+    const r = await fetch(API + "/menu/" + RESTAURANT);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    menu = (await r.json()).items;
+    renderMenu();
+  } catch (e) {
+    el("menu").textContent = "Could not load the menu: " + e.message;
+  }
+}
+
+function renderMenu() {
+  el("menu").innerHTML = "";
+  for (const it of menu) {
+    const d = document.createElement("div");
+    d.className = "card row";
+    const label = document.createElement("span");
+    label.textContent = it.name + " - " + rupees(it.unit_price_paise);
+    const b = document.createElement("button");
+    b.textContent = "Add";
+    b.onclick = () => { cart[it.item_id] = (cart[it.item_id] || 0) + 1; attemptKey = null; renderCart(); };
+    d.append(label, b);
+    el("menu").append(d);
+  }
+}
+
+function renderCart() {
+  const ids = Object.keys(cart).filter(id => cart[id] > 0);
+  el("cart").innerHTML = "";
+  if (ids.length === 0) { el("cart").textContent = "Empty"; el("place").disabled = true; return; }
+  let total = 0;
+  for (const id of ids) {
+    const it = menu.find(m => m.item_id === id);
+    total += it.unit_price_paise * cart[id];
+    const d = document.createElement("div");
+    d.className = "row";
+    const label = document.createElement("span");
+    label.textContent = it.name;
+    const q = document.createElement("input");
+    q.type = "number"; q.min = 0; q.max = 100; q.className = "qty"; q.value = cart[id];
+    q.onchange = () => { cart[id] = Math.max(0, Math.min(100, parseInt(q.value) || 0)); attemptKey = null; renderCart(); };
+    d.append(label, q);
+    el("cart").append(d);
+  }
+  const t = document.createElement("div");
+  t.textContent = "Total (estimate): " + rupees(total);
+  el("cart").append(t);
+  el("place").disabled = false;
+}
+
+el("place").onclick = async () => {
+  const customer = el("customer").value.trim();
+  const items = Object.keys(cart).filter(id => cart[id] > 0)
+    .map(id => ({ item_id: id, name: "-", quantity: cart[id], unit_price_paise: 0 }));
+  if (!customer || items.length === 0) return;
+
+  if (!attemptKey) attemptKey = "web-" + crypto.randomUUID();
+  el("place").disabled = true;
+  try {
+    const r = await fetch(API + "/orders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": attemptKey },
+      body: JSON.stringify({ customer_id: customer, restaurant_id: RESTAURANT, items })
+    });
+    const body = await r.json();
+    if (!r.ok) {
+      show(r.status === 429 ? "Too many orders, wait a minute." : (body.error || "Order failed"), false);
+    } else {
+      show("Order placed! Server total: " + rupees(body.total_amount_paise) + " (id " + body.id + ")", true);
+      trackedId = body.id;
+      for (const k in cart) delete cart[k];
+      attemptKey = null;
+      renderCart();
+      pollTracker();
+      loadOrders();
+    }
+  } catch (e) {
+    show("Network error: " + e.message + ". You can press Place order again safely.", false);
+  } finally {
+    if (Object.keys(cart).length) el("place").disabled = false;
+  }
+};
+
+// Show the latest order's status and ID for the restaurant dashboard.
+async function pollTracker() {
+  if (!trackedId) return;
+  const idToTrack = trackedId;
+  try {
+    const r = await fetch(API + "/orders/" + encodeURIComponent(idToTrack));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const o = await r.json();
+    if (idToTrack !== trackedId) return;
+    const box = el("tracker");
+    box.style.display = "block";
+    box.innerHTML = "";
+    const title = document.createElement("div");
+    title.textContent = "Tracking your latest order";
+    const id = document.createElement("div");
+    const code = document.createElement("code");
+    code.textContent = o.id;
+    id.append("Order id: ", code);
+    const st = document.createElement("div");
+    st.className = "status";
+    st.textContent = "Status: " + o.status;
+    box.append(title, id, st);
+  } catch (e) {
+    if (idToTrack !== trackedId) return;
+    el("tracker").style.display = "block";
+    el("tracker").textContent = "Could not refresh the order: " + e.message;
+  }
+}
+
+async function loadOrders() {
+  const customer = el("customer").value.trim();
+  if (!customer) return;
+  try {
+    const r = await fetch(API + "/orders?customer_id=" + encodeURIComponent(customer));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const orders = await r.json();
+    el("orders").innerHTML = "";
+    if (!orders.length) el("orders").textContent = "No orders yet.";
+    for (const o of orders.slice(0, 10)) {
+      const d = document.createElement("div");
+      d.className = "card";
+      const top = document.createElement("div");
+      top.className = "row";
+      const s1 = document.createElement("span");
+      s1.textContent = rupees(o.total_amount_paise);
+      const s2 = document.createElement("span");
+      s2.className = "status";
+      s2.textContent = o.status;
+      top.append(s1, s2);
+      const items = document.createElement("div");
+      items.textContent = o.items.map(i => i.quantity + " x " + i.name).join(", ");
+      d.append(top, items);
+      el("orders").append(d);
+    }
+  } catch (e) {
+    el("orders").textContent = "Could not load orders: " + e.message;
+  }
+}
+
+el("customer").onchange = () => { attemptKey = null; loadOrders(); };
+el("refresh").onclick = loadOrders;
+loadMenu();
+loadOrders();
+setInterval(pollTracker, 3000);
+setInterval(loadOrders, 3000);
+</script>
+</body>
+</html>
