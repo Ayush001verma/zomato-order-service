@@ -12,14 +12,13 @@ order-service ── PostgreSQL (orders, payments, restaurant_orders)
     │                    ▲
     ├── Redis             │
     └── Kafka             │
-         order.placed ── payment-consumer
-                              │
-                              └── payment.completed
+         ├── order.placed ── payment-consumer
+         ├── order.status_changed
+         └── payment.completed
 ```
 
-Kafka topics are created by the `kafka-init` Compose service. The payment consumer handles each `order.placed` order once using the unique `payments.order_id` constraint, then publishes `payment.completed` with the order and restaurant IDs. The restaurant orders table is prepared by migration `004`; a restaurant consumer is not included yet.
+Kafka topics are created by the `kafka-init` Compose service. Order creation and status changes write `order.placed` and `order.status_changed` events to the outbox in the same transaction as the order change. The payment consumer handles each `order.placed` order once using the unique `payments.order_id` constraint, then records its `payment.completed` event in the outbox. The outbox relay publishes pending events to Kafka with retries. The restaurant orders table is prepared by migration `004`; a restaurant consumer is not included yet.
 
-The current producers write to Kafka after saving to PostgreSQL. A process or broker failure between those operations can leave a saved row without its event. A durable outbox is planned to close that gap.
 
 ## Requirements
 

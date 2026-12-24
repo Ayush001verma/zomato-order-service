@@ -34,6 +34,7 @@ func TestEventContracts(t *testing.T) {
 		want []string
 	}{
 		{"order.placed", OrderPlacedEvent{}, []string{"customer_id", "order_id", "placed_at", "restaurant_id", "total_amount_paise"}},
+		{"order.status_changed", OrderStatusChangedEvent{}, []string{"changed_at", "order_id", "previous_status", "status"}},
 		{"payment.completed", PaymentCompletedEvent{CompletedAt: now}, []string{"amount_paise", "completed_at", "order_id", "restaurant_id", "status"}},
 		{"payment.failed", PaymentFailedEvent{FailedAt: now}, []string{"amount_paise", "failed_at", "order_id", "reason"}},
 	}

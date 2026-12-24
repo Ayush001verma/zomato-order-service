@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/Ayush001verma/zomato-order-service/internal/messaging"
 	"github.com/Ayush001verma/zomato-order-service/internal/model"
 )
 
@@ -220,5 +222,47 @@ func TestUpdateStatus_RefusesIllegalTransition(t *testing.T) {
 	}
 	if s := orderStatus(t, o.ID); s != "PLACED" {
 		t.Errorf("status = %s, want PLACED (unchanged)", s)
+	}
+	if got := countOutbox(t, messaging.TopicOrderStatusChanged, o.ID); got != 0 {
+		t.Errorf("order.status_changed rows = %d, want 0", got)
+	}
+}
+
+func TestUpdateStatus_WritesStatusChangedOutbox(t *testing.T) {
+	repo := NewOrderRepository(testPool, nil)
+	ctx := context.Background()
+
+	o := newTestOrder("it-status-2")
+	if err := repo.Create(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	err := repo.UpdateStatus(ctx, o.ID, model.StatusConfirmed, func(current model.OrderStatus) error {
+		if !model.CanTransition(current, model.StatusConfirmed) {
+			return model.ErrInvalidTransition
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateStatus: %v", err)
+	}
+	if s := orderStatus(t, o.ID); s != "CONFIRMED" {
+		t.Errorf("status = %s, want CONFIRMED", s)
+	}
+	if got := countOutbox(t, messaging.TopicOrderStatusChanged, o.ID); got != 1 {
+		t.Fatalf("order.status_changed rows = %d, want 1", got)
+	}
+
+	var payload string
+	if err := testPool.QueryRow(ctx,
+		`SELECT payload::text FROM outbox WHERE topic = $1 AND event_key = $2`,
+		messaging.TopicOrderStatusChanged, o.ID).Scan(&payload); err != nil {
+		t.Fatalf("read status-changed payload: %v", err)
+	}
+	var event messaging.OrderStatusChangedEvent
+	if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		t.Fatalf("decode status-changed payload: %v", err)
+	}
+	if event.OrderID != o.ID || event.PreviousStatus != "PLACED" || event.Status != "CONFIRMED" || event.ChangedAt.IsZero() {
+		t.Errorf("unexpected status-changed event: %+v", event)
 	}
 }

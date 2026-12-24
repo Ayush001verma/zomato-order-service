@@ -236,12 +236,29 @@ func (r *OrderRepository) UpdateStatus(
 		return err
 	}
 
-	_, err = tx.Exec(ctx,
-		`UPDATE orders SET status = $1, updated_at = now() WHERE id = $2::uuid`,
+	var changedAt time.Time
+	err = tx.QueryRow(ctx,
+		`UPDATE orders SET status = $1, updated_at = now() WHERE id = $2::uuid RETURNING updated_at`,
 		string(newStatus), id,
-	)
+	).Scan(&changedAt)
 	if err != nil {
 		return fmt.Errorf("update status: %w", err)
+	}
+
+	body, err := json.Marshal(messaging.OrderStatusChangedEvent{
+		OrderID:        id,
+		PreviousStatus: current,
+		Status:         string(newStatus),
+		ChangedAt:      changedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal order.status_changed event: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO outbox (topic, event_key, payload) VALUES ($1, $2, $3)`,
+		messaging.TopicOrderStatusChanged, id, string(body),
+	); err != nil {
+		return fmt.Errorf("insert order.status_changed outbox row: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
