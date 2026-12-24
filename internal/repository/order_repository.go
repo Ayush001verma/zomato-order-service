@@ -30,6 +30,61 @@ func NewOrderRepository(pool *pgxpool.Pool, cache *redis.Client) *OrderRepositor
 	return &OrderRepository{pool: pool, cache: cache}
 }
 
+// ListByCustomer returns a customer's most recent orders, newest first, with items.
+func (r *OrderRepository) ListByCustomer(ctx context.Context, customerID string, limit int) ([]model.Order, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT id::text, customer_id, restaurant_id, status, total_amount_paise, created_at, updated_at
+		 FROM orders WHERE customer_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`,
+		customerID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list orders: %w", err)
+	}
+	orders := []model.Order{}
+	for rows.Next() {
+		var o model.Order
+		var status string
+		if err := rows.Scan(&o.ID, &o.CustomerID, &o.RestaurantID, &status,
+			&o.TotalAmountPaise, &o.CreatedAt, &o.UpdatedAt); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan order: %w", err)
+		}
+		o.Status = model.OrderStatus(status)
+		o.Items = []model.OrderItem{}
+		orders = append(orders, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read orders: %w", err)
+	}
+	if len(orders) == 0 {
+		return orders, nil
+	}
+
+	ids := make([]string, len(orders))
+	index := make(map[string]int, len(orders))
+	for i, o := range orders {
+		ids[i] = o.ID
+		index[o.ID] = i
+	}
+	itemRows, err := r.pool.Query(ctx,
+		`SELECT order_id::text, id, item_id, name, quantity, unit_price_paise
+		 FROM order_items WHERE order_id::text = ANY($1) ORDER BY id`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("list order items: %w", err)
+	}
+	defer itemRows.Close()
+	for itemRows.Next() {
+		var orderID string
+		var it model.OrderItem
+		if err := itemRows.Scan(&orderID, &it.ID, &it.ItemID, &it.Name, &it.Quantity, &it.UnitPricePaise); err != nil {
+			return nil, fmt.Errorf("scan item: %w", err)
+		}
+		i := index[orderID]
+		orders[i].Items = append(orders[i].Items, it)
+	}
+	return orders, itemRows.Err()
+}
+
 // Create saves an order and all its items in one transaction.
 // On success it fills in the DB-generated fields (IDs and timestamps).
 func (r *OrderRepository) Create(ctx context.Context, o *model.Order) error {

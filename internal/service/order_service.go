@@ -61,6 +61,15 @@ func (s *OrderService) CreateOrder(ctx context.Context, req model.CreateOrderReq
 	return order, nil
 }
 
+// ListOrders returns a customer's recent orders.
+func (s *OrderService) ListOrders(ctx context.Context, customerID string) ([]model.Order, error) {
+	customerID = strings.TrimSpace(customerID)
+	if customerID == "" {
+		return nil, fmt.Errorf("%w: customer_id is required", ErrValidation)
+	}
+	return s.repo.ListByCustomer(ctx, customerID, 50)
+}
+
 // GetOrder returns one order by id, or repository.ErrNotFound.
 func (s *OrderService) GetOrder(ctx context.Context, id string) (*model.Order, error) {
 	if _, err := uuid.Parse(id); err != nil {
