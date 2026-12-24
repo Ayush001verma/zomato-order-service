@@ -98,3 +98,31 @@ func TestCalculateTotal(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyMenuPrices(t *testing.T) {
+	t.Run("client price and name are overwritten", func(t *testing.T) {
+		items := []model.CreateOrderItem{{ItemID: "item-1", Name: "Hacked", Quantity: 2, UnitPricePaise: 1}}
+		got, err := applyMenuPrices("rest-501", items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0].UnitPricePaise != 25000 || got[0].Name != "Paneer Tikka" || got[0].Quantity != 2 {
+			t.Errorf("unexpected item: %+v", got[0])
+		}
+		if items[0].UnitPricePaise != 1 {
+			t.Errorf("input slice must not be modified")
+		}
+	})
+	t.Run("unknown item is rejected", func(t *testing.T) {
+		_, err := applyMenuPrices("rest-501", []model.CreateOrderItem{{ItemID: "item-99", Quantity: 1}})
+		if !errors.Is(err, ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+	})
+	t.Run("unknown restaurant is rejected", func(t *testing.T) {
+		_, err := applyMenuPrices("rest-nope", []model.CreateOrderItem{{ItemID: "item-1", Quantity: 1}})
+		if !errors.Is(err, ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+	})
+}
