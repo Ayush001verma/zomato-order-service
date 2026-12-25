@@ -30,9 +30,12 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/Ayush001verma/zomato-order-service/internal/handler"
 	"github.com/Ayush001verma/zomato-order-service/internal/outbox"
@@ -48,6 +51,8 @@ func getEnv(key, fallback string) string {
 }
 
 func main() {
+	// JSON logs also include existing log.Printf calls.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx := context.Background()
 
 	databaseURL := getEnv("DATABASE_URL",
@@ -84,6 +89,8 @@ func main() {
 	orderHandler := handler.NewOrderHandler(orderSvc, rdb)
 	orderHandler.RegisterRoutes(mux)
 
+	mux.Handle("GET /metrics", promhttp.Handler())
+
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -102,7 +109,7 @@ func main() {
 	addr := ":8080"
 	log.Printf("order-service listening on %s", addr)
 
-	if err := http.ListenAndServe(addr, handler.CORS(getEnv("CORS_ORIGIN", "*"), mux)); err != nil {
+	if err := http.ListenAndServe(addr, handler.RequestLog(handler.CORS(getEnv("CORS_ORIGIN", "*"), handler.Metrics(mux)))); err != nil {
 		log.Fatal(err)
 	}
 }

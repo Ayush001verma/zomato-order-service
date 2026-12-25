@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/segmentio/kafka-go"
 )
 
@@ -15,6 +17,19 @@ const (
 	maxAttempts = 5
 	dlqTopic    = "outbox.dlq"
 )
+
+var outboxPending = promauto.NewGauge(prometheus.GaugeOpts{
+	Name: "outbox_pending_rows",
+	Help: "Outbox rows not yet published and not dead.",
+})
+
+func (r *Relay) updateBacklog(ctx context.Context) {
+	var n int64
+	if err := r.pool.QueryRow(ctx,
+		`SELECT count(*) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL`).Scan(&n); err == nil {
+		outboxPending.Set(float64(n))
+	}
+}
 
 // Relay copies unpublished outbox rows to Kafka, with retries and a dead-letter topic.
 type Relay struct {
@@ -50,6 +65,7 @@ func (r *Relay) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			r.updateBacklog(ctx)
 			for {
 				n, err := r.publishBatch(ctx)
 				if err != nil {
