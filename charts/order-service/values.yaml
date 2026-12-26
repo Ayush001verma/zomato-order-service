@@ -1,0 +1,15 @@
+replicaCount: 2
+
+image:
+  repository: zomato-order-service
+  tag: dev
+  pullPolicy: IfNotPresent
+
+config:
+  redisAddr: redis:6379
+  kafkaBrokers: kafka:9094
+  corsOrigin: "*"
+
+postgres:
+  host: postgres
+  secretName: pg-secret

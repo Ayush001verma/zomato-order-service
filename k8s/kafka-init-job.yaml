@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-init
+  namespace: zomato
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      containers:
+        - name: init
+          image: apache/kafka:3.9.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9094 --list >/dev/null 2>&1; do
+                echo "waiting for kafka..."; sleep 3
+              done
+              for t in order.placed payment.completed payment.failed order.cancelled order.status_changed; do
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9094 --create --if-not-exists --topic $t --partitions 3 --replication-factor 1
+              done
+              for t in outbox.dlq payment.completed.dlq payment.failed.dlq; do
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9094 --create --if-not-exists --topic $t --partitions 1 --replication-factor 1
+              done
