@@ -8,6 +8,8 @@ image:
 config:
   redisAddr: redis:6379
   kafkaBrokers: kafka:9094
+  corsOrigin: "*"
 
 postgres:
   host: postgres
+  secretName: pg-secret
