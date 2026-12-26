@@ -1,9 +1,9 @@
 replicaCount: 2
 
 image:
-  repository: zomato-order-service
-  tag: dev
-  pullPolicy: IfNotPresent
+  repository: ghcr.io/ayush001verma/zomato-order-service
+  tag: latest
+  pullPolicy: Always
 
 config:
   redisAddr: redis:6379
