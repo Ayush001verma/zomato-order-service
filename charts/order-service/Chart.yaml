@@ -1,0 +1,5 @@
+apiVersion: v2
+name: order-service
+description: Zomato-style order service
+version: 0.1.0
+appVersion: "dev"
